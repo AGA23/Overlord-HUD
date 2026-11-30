@@ -1,141 +1,67 @@
 name: Deploy Built Stage
-
 on:
   push:
-    branches:
-      - main  # Or any branch you use for releases
-      - master
-    tags:
-      - 'v*'
-
+    branches: [main, master]
+  workflow_dispatch:
 permissions:
   contents: write
-  issues: read
-
+concurrency:
+  group: chub-stage-deploy
+  cancel-in-progress: false
 jobs:
   build-and-upload:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
-      - name: Set up Node
-        uses: actions/setup-node@v2
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '21.7.1'
-
-      - name: Confirm CHUB_AUTH_TOKEN is set
-        env:
-          CHUB_AUTH_TOKEN: ${{ secrets.CHUB_AUTH_TOKEN }}
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile
+      - name: Test memory engine
         run: |
-          if [ "${{ secrets.CHUB_AUTH_TOKEN }}" == "" ] || [ "${{ secrets.CHUB_AUTH_TOKEN }}" == "null" ]; then
-             echo "Your CHUB_AUTH_TOKEN secret is not set for this project. Cannot proceed."
-             exit 1
-          fi
-
-      - name: Get or Make Stage ID
-        if: ${{ !contains(github.repository, 'template') }}
+          yarn tsc src/MemoryEngine.ts --target ES2020 --module ES2020 --outDir .memory-test --skipLibCheck
+          node tests/memory.test.mjs
+      - name: Build
+        run: yarn build
+      - name: Resolve Stage ID
         env:
           CHUB_AUTH_TOKEN: ${{ secrets.CHUB_AUTH_TOKEN }}
           STAGE_ID: ${{ secrets.STAGE_ID }}
         run: |
-          mkdir -p public/       
-          touch public/chub_meta.yaml  
-          if grep -q "^github_path:" public/chub_meta.yaml; then
-            echo "Repo path already in metadata file."
-          else
-            if ["${{ github.repository }}" == "CharHubAI/stage-template"]; then
-              echo "Not saving repo name for template project"
-            else
-              echo "Writing github path 'https://github.com/${{ github.repository }}' to metadata file."
-              echo -e "\ngithub_path: 'https://github.com/${{ github.repository }}'\n" >> public/chub_meta.yaml
-              git config --local user.email "action@github.com"
-              git config --local user.name "GitHub Action"
-              git add public/chub_meta.yaml
-              git commit -m "Add github_path to chub_meta.yaml" || true
-              git push
-            fi
+          set -euo pipefail
+          if [ -z "$CHUB_AUTH_TOKEN" ]; then echo "::error::Missing CHUB_AUTH_TOKEN project write token"; exit 1; fi
+          if [ -z "$STAGE_ID" ]; then
+            STAGE_ID=$( (grep '^extension_id:' public/chub_meta.yaml || true) | cut -d ':' -f2- | tr -d " '\"\r")
           fi
-          if [ "${{ secrets.STAGE_ID }}" == "" ]; then
-             echo "Secret STAGE_ID does not exist; attempting to read from file"
-             STAGE_ID=$(grep '^extension_id:' public/chub_meta.yaml | cut -d ':' -f2 | tr -d " '\"")
-             if [ "${STAGE_ID}" == ""  ]; then
-                if ["${{ github.repository }}" == "CharHubAI/stage-template"]; then
-                  echo "Not making ext id for template project"
-                  STAGE_ID="extension-template-5523da8cf7de"
-                else
-                  echo "Extension ID not present in public/chub_meta.yaml extension_id field either. Creating new project."
-                  sudo apt-get install jq
-                  STAGE_ID=""
-                  curl -H "CH-API-KEY: ${{ secrets.CHUB_AUTH_TOKEN }}" -H "Content-Type: application/json" --request POST --data '{"name":"${{ github.event.repository.name }}"}'  https://api.chub.ai/extensions  -o creation.json
-                  STAGE_ID=$(jq -r '.id_v2' creation.json)
-                  if [ "${STAGE_ID}" == "" ] || [ "${STAGE_ID}" == "null" ]; then
-                    echo "Extension ID creation failed; is your CHUB_AUTH_TOKEN secret set for this project?"
-                    exit 1
-                  fi
-                  echo -e "\nextension_id: '${STAGE_ID}'\n" >> public/chub_meta.yaml
-                  git config --local user.email "action@github.com"
-                  git config --local user.name "GitHub Action"
-                  git add public/chub_meta.yaml
-                  git commit -m "Add new Extension ID to chub_meta.yaml" || true
-                  git push
-                fi
-             else
-                echo "Extension ID found in public/chub_meta.yaml."
-             fi
-          else
-             STAGE_ID=${{ secrets.STAGE_ID }}
+          if [ -z "$STAGE_ID" ]; then
+            payload=$(jq -nc --arg name "${GITHUB_REPOSITORY##*/}" '{name:$name}')
+            code=$(curl --silent --show-error --output /tmp/chub-create.json --write-out '%{http_code}' -H "CH-API-KEY: $CHUB_AUTH_TOKEN" -H 'Content-Type: application/json' --request POST --data "$payload" https://api.chub.ai/extensions)
+            if [[ ! "$code" =~ ^2[0-9][0-9]$ ]]; then echo "::error::Chub Stage creation failed (HTTP $code). Verify project write token and existing Stage ID."; exit 1; fi
+            STAGE_ID=$(jq -er '.id_v2 | select(type=="string" and length>0)' /tmp/chub-create.json) || { echo "::error::Chub did not return a valid Stage ID"; exit 1; }
           fi
-          echo "STAGE_ID=${STAGE_ID}" >> $GITHUB_ENV
-      - name: Char UUIDGen
-        if: ${{ !contains(github.repository, 'template') }}
-        run: |
-          sudo apt-get install uuid-runtime
-          for file in public/characters/*.yaml; do
-            if grep -q 'project_uuid:' "$file"; then
-              echo "project has uuid."
-            else
-              uuid=$(uuidgen)
-              echo -e "\nproject_uuid: $uuid\n" >> "$file"
-              echo "Added project_uuid to $file"
-              git config --local user.email "action@github.com"
-              git config --local user.name "GitHub Action"
-              git add $file
-              git commit -m "Add project_uuid to YAML file"
-              git push
-            fi
-          done
-      - name: Install dependencies
-        run: yarn install
-
-      - name: Build
-        run: yarn build
-
-      - name: Zip the build folder
-        run: cd dist && zip -r ../build.zip * && cd ../
-
-      - name: Upload the build
-        if: ${{ !contains(github.repository, 'template') }}
+          if [[ ! "$STAGE_ID" =~ ^[A-Za-z0-9_-]+$ ]]; then echo "::error::Invalid Stage ID"; exit 1; fi
+          echo "STAGE_ID=$STAGE_ID" >> "$GITHUB_ENV"
+          if ! grep -q '^extension_id:' public/chub_meta.yaml; then
+            printf "\nextension_id: '%s'\n" "$STAGE_ID" >> public/chub_meta.yaml
+            git config user.email "action@github.com"
+            git config user.name "GitHub Action"
+            git add public/chub_meta.yaml
+            git commit -m "Persist Chub Stage ID"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+          cp public/chub_meta.yaml dist/chub_meta.yaml
+      - name: Zip build
+        run: cd dist && zip -qr ../build.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: overlord-stage
+          path: build.zip
+      - name: Upload to Chub
         env:
           CHUB_AUTH_TOKEN: ${{ secrets.CHUB_AUTH_TOKEN }}
-        run: |    
-          curl -H "CH-API-KEY: ${{ secrets.CHUB_AUTH_TOKEN }}" -F "file=@build.zip" https://api.chub.ai/extension/${{ env.STAGE_ID }}/upload
-
-      - name: Setup .npmrc
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        if: github.event_name == 'push' && contains(github.ref, 'refs/tags/')
         run: |
-          git config --global user.email "bot@chub.ai"
-          git config --global user.name "Chub Bot"
-          echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_TOKEN }}" > .npmrc
-
-      - name: Extract version from tag
-        id: get_version
-        if: github.event_name == 'push' && contains(github.ref, 'refs/tags/')
-        run: echo "::set-output name=VERSION::${GITHUB_REF#refs/tags/v}"
-        # Assumes tag is of form v1.0.0, strips the 'v'
-
-      - name: Update package.json version
-        run: yarn build --mode lib && yarn version --new-version ${{ steps.get_version.outputs.VERSION }} --no-git-tag-version && yarn publish --access public
-        if: github.event_name == 'push' && contains(github.ref, 'refs/tags/')
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          set -euo pipefail
+          code=$(curl --silent --show-error --output /tmp/chub-upload.json --write-out '%{http_code}' -H "CH-API-KEY: $CHUB_AUTH_TOKEN" -F "file=@build.zip" "https://api.chub.ai/extension/$STAGE_ID/upload")
+          if [[ ! "$code" =~ ^2[0-9][0-9]$ ]]; then echo "::error::Chub upload failed (HTTP $code)"; exit 1; fi
+          echo "Chub upload accepted (HTTP $code)"

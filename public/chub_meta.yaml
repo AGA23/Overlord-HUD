@@ -1,12 +1,9 @@
-project_name: "Konrad Tactical HUD"
-tagline: "HUD de Overlord para Konrad (Prank Box, Invocaciones y Mente)"
+project_name: "Overlord RP Engine"
+tagline: "HUD táctico, retratos PNG y memoria persistente de Overlord"
 visibility: 'PRIVATE'
 position: 'ADJACENT'
 tags:
   - 'Overlord'
   - 'HUD'
   - 'Utility'
-
-github_path: 'https://github.com/AGA23/stage-template'
-
-
+github_path: 'https://github.com/AGA23/Overlord-HUD'

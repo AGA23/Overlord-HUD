@@ -1,0 +1,15 @@
+import assert from "node:assert/strict";
+import {initial,apply,context,portraitKey,restore,parseLorebook,profilesFor} from "../.memory-test/MemoryEngine.js";
+let s=initial();assert.equal(s.rank,"N/A");assert.equal(s.box,"Disponible");
+const reply=(p)=>"Ainz habla. [MEM_UPDATE]"+JSON.stringify(p)+"[/MEM_UPDATE]";
+let r=apply(s,reply({speaker:"Momon",rank:"Cobre",facts:[{id:"r_ainz",kind:"R",who:"Ainz",text:"Aliado cauteloso",status:"active"},{id:"e_1",kind:"E",who:"",text:"Registro en gremio"}]}),"1");
+assert.equal(r.narration,"Ainz habla.");assert.equal(r.state.rank,"Cobre");assert.equal(s.rank,"N/A");assert.equal(r.state.facts.length,2);assert.equal(portraitKey("Momon"),"ainz");
+const saved=restore(r.state);assert.match(context(saved,"Momonga"),/r_ainz/);
+assert.equal(apply(saved,reply({}),"1").state.turn,1);
+r=apply(saved,reply({facts:[{id:"r_ainz",kind:"R",who:"Ainz",text:"Confianza"}]}),"2");assert.equal(r.state.facts.length,2);assert.equal(r.state.facts[0].text,"Confianza");assert.equal(saved.facts[0].text,"Aliado cauteloso");
+assert.equal(apply(saved,reply({facts:[{id:"e_1",kind:"E",who:"",text:"Historia inventada"}]}),"3").state.facts[1].text,"Registro en gremio");
+assert.equal(apply(saved,"Texto [MEM_UPDATE]{mal}[/MEM_UPDATE]","4").state.turn,1);
+assert.equal(apply(saved,"Solo texto","5").state.facts.length,2);
+assert.equal(restore(null).rank,"N/A");
+const p=parseLorebook(JSON.stringify({entries:{1:{content:"[Character: Ainz]",keys:["Ainz"]},2:{content:"[Location: E-Rantel]",keys:["E-Rantel"]}}}));assert.equal(p.length,1);assert.match(profilesFor(p,"Ainz habla"),/Ainz/);assert.equal(profilesFor(p,"Nazarick"),"");
+console.log("Memory engine tests OK");

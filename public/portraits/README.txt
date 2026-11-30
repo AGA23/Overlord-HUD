@@ -1,0 +1,1 @@
+Coloca PNG con los nombres de los personajes: ainz.png, albedo.png, shalltear.png, demiurge.png, cocytus.png, sebas.png, narberal.png, solution.png, yuri.png. El HUD también permite cargarlos desde Ajustes. No se incluyen imágenes de terceros. Los alias Momon y Momonga usan ainz.png.
